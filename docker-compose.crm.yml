@@ -1,0 +1,157 @@
+# ============================================================
+# CRM completo no Docker: wacrm + Evolution API (WhatsApp por QR)
+# + cron + Cloudflare Tunnel. Supabase fica na nuvem.
+#
+#   docker compose -f docker-compose.crm.yml --env-file .env.local up -d --build
+#
+# Veja docs/instalacao-evolution.md
+# ============================================================
+name: wacrm
+
+services:
+  wacrm:
+    build:
+      context: .
+      args:
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-}
+        NEXT_PUBLIC_APP_LOCALE: ${NEXT_PUBLIC_APP_LOCALE:-pt}
+        NEXT_PUBLIC_WHATSAPP_PROVIDER: evolution
+    container_name: wacrm
+    env_file:
+      - .env.local
+    environment:
+      PORT: 3000
+      WHATSAPP_PROVIDER: evolution
+      EVOLUTION_API_URL: http://evolution:8080
+      EVOLUTION_WEBHOOK_URL: http://wacrm:3000/api/evolution/webhook
+    ports:
+      - '${HOST_PORT:-3000}:3000'
+    volumes:
+      # Logo do cliente: coloque brand/logo.png (ou .svg/.webp/.jpg) aqui
+      - ./brand:/app/brand:ro
+    extra_hosts:
+      # Ollama rodando direto no Windows/Mac/Linux host
+      - 'host.docker.internal:host-gateway'
+    depends_on:
+      - evolution
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://localhost:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  evolution:
+    image: evoapicloud/evolution-api:v2.3.8
+    container_name: evolution
+    environment:
+      SERVER_URL: http://localhost:8080
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY}
+      DEL_INSTANCE: 'false'
+      LANGUAGE: pt-BR
+      CONFIG_SESSION_PHONE_CLIENT: CRM
+      CONFIG_SESSION_PHONE_NAME: Chrome
+      DATABASE_ENABLED: 'true'
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://evolution:${EVOLUTION_DB_PASSWORD}@evolution-postgres:5432/evolution?schema=evolution_api
+      DATABASE_CONNECTION_CLIENT_NAME: evolution_crm
+      DATABASE_SAVE_DATA_INSTANCE: 'true'
+      DATABASE_SAVE_DATA_NEW_MESSAGE: 'true'
+      DATABASE_SAVE_MESSAGE_UPDATE: 'true'
+      DATABASE_SAVE_DATA_CONTACTS: 'true'
+      DATABASE_SAVE_DATA_CHATS: 'true'
+      DATABASE_SAVE_DATA_HISTORIC: 'false'
+      CACHE_REDIS_ENABLED: 'true'
+      CACHE_REDIS_URI: redis://evolution-redis:6379/6
+      CACHE_REDIS_PREFIX_KEY: evolution
+      CACHE_REDIS_SAVE_INSTANCES: 'false'
+      CACHE_LOCAL_ENABLED: 'false'
+      WEBHOOK_GLOBAL_ENABLED: 'false'
+      QRCODE_LIMIT: '30'
+    # Painel da Evolution só na sua máquina (fora do túnel).
+    ports:
+      - '127.0.0.1:8080:8080'
+    volumes:
+      - evolution_instances:/evolution/instances
+    depends_on:
+      - evolution-postgres
+      - evolution-redis
+    restart: unless-stopped
+
+  evolution-postgres:
+    image: postgres:16-alpine
+    container_name: evolution-postgres
+    environment:
+      POSTGRES_USER: evolution
+      POSTGRES_PASSWORD: ${EVOLUTION_DB_PASSWORD}
+      POSTGRES_DB: evolution
+    volumes:
+      - evolution_pg:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  evolution-redis:
+    image: redis:7-alpine
+    container_name: evolution-redis
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - evolution_redis:/data
+    restart: unless-stopped
+
+  # Chama os crons a cada minuto: waits das automações, timeouts dos
+  # flows e lembretes de atendimento humano.
+  cron:
+    image: curlimages/curl:8.11.1
+    container_name: wacrm-cron
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      - |
+        while true; do
+          for p in automations/cron flows/cron bot/cron; do
+            curl -fsS -m 50 -H "x-cron-secret: $$AUTOMATION_CRON_SECRET" "http://wacrm:3000/api/$$p" > /dev/null || echo "cron $$p falhou"
+          done
+          sleep 60
+        done
+    environment:
+      AUTOMATION_CRON_SECRET: ${AUTOMATION_CRON_SECRET}
+    depends_on:
+      - wacrm
+    restart: unless-stopped
+
+  # Publica só o CRM em https://crm.seudominio (token do túnel no .env.local).
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: wacrm-tunnel
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - wacrm
+    restart: unless-stopped
+    profiles: ['tunnel']
+
+  # Aplica as migrations no Supabase (uma vez, e de novo a cada migration nova):
+  #   docker compose -f docker-compose.crm.yml --env-file .env.local run --rm migrate
+  migrate:
+    image: postgres:16-alpine
+    profiles: ['migrate']
+    volumes:
+      - ./supabase/migrations:/migrations:ro
+    environment:
+      DB_URL: ${SUPABASE_DB_URL}
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      - |
+        set -e
+        for f in $$(ls /migrations/*.sql | sort); do
+          echo "== $$f"
+          psql "$$DB_URL" -v ON_ERROR_STOP=1 -q -f "$$f"
+        done
+        echo "Migrations aplicadas."
+
+volumes:
+  evolution_instances:
+  evolution_pg:
+  evolution_redis:

@@ -1,0 +1,17 @@
+name: Sugestão
+description: Proponha uma função nova ou uma melhoria.
+title: "[sugestão] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Qual problema isso resolve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Como você gostaria que funcionasse?
+    validations:
+      required: true

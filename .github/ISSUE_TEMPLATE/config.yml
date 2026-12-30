@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Falha de segurança (particular)
+    url: https://github.com/lucasmendonca-cmyk/atendeflux/security/advisories/new
+    about: Não relate falhas de segurança em público.
+  - name: Dúvidas de instalação
+    url: https://lucasmendonca.ia.br/atendeflux/manual/
+    about: Confira o manual primeiro.
+  - name: Contratar a implantação
+    url: https://lucasmendonca.ia.br/atendeflux/
+    about: Instalação e configuração feitas para a sua empresa.
